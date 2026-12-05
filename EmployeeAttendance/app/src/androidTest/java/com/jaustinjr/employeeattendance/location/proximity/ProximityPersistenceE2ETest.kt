@@ -2,6 +2,7 @@ package com.jaustinjr.employeeattendance.location.proximity
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.jaustinjr.employeeattendance.testutil.clearPersistedProximityState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent

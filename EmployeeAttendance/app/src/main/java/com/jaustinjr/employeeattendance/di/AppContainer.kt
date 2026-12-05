@@ -380,4 +380,8 @@ class DefaultAppContainer(
                 "(${BuildConfig.VERSION_CODE})",
         )
     }
+
+    override val foregroundGate: ForegroundGate by lazy {
+        ProcessLifecycleForegroundGate()
+    }
 }

@@ -49,6 +49,10 @@ android {
             // so pure-JVM tests can exercise code paths that log.
             isReturnDefaultValues = true
         }
+        // Screenshot comparisons are pixel-exact within a small tolerance, so a half-finished
+        // ripple or fade would read as a regression. Also removes a common source of flake from
+        // the behavioural instrumentation tests.
+        animationsDisabled = true
     }
 }
 
@@ -80,6 +84,7 @@ dependencies {
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
