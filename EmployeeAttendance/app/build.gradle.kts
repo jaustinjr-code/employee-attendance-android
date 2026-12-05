@@ -34,9 +34,14 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+        // java.time on minSdk 24; reporting does all of its calendar math with it.
+        isCoreLibraryDesugaringEnabled = true
     }
     buildFeatures {
         compose = true
+        // BuildConfig.DEBUG gates the developer-settings entry point; see devtools/README in
+        // docs/features/developer-settings.md.
+        buildConfig = true
     }
     testOptions {
         unitTests {
@@ -49,6 +54,22 @@ android {
         // the behavioural instrumentation tests.
         animationsDisabled = true
     }
+}
+
+// BackupRulesTest reads AndroidManifest.xml and res/xml/*.xml straight off the filesystem. Those
+// aren't inputs of the unit-test task by default, so weakening a backup rule without touching any
+// .kt file would leave the task UP-TO-DATE and the guard unrun. Declare them explicitly.
+tasks.withType<Test>().configureEach {
+    inputs.dir(layout.projectDirectory.dir("src/main/res/xml"))
+        .withPropertyName("backupRuleResources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(layout.projectDirectory.file("src/main/AndroidManifest.xml"))
+        .withPropertyName("mainManifest")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    // LegalDocumentTest reads the shipped legal text off the filesystem for the same reason.
+    inputs.dir(layout.projectDirectory.dir("src/main/assets/legal"))
+        .withPropertyName("legalDocuments")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 dependencies {
@@ -68,6 +89,10 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.play.services.location)
+    implementation(libs.vico.compose)
+    implementation(libs.vico.compose.m3)
+    implementation(libs.androidx.work.runtime.ktx)
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
 
     // Navigation
@@ -84,6 +109,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.core.ktx)
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.kotlinx.coroutines.test)
+    androidTestImplementation(libs.androidx.work.testing)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

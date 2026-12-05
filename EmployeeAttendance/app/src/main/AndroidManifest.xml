@@ -18,9 +18,27 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!--
+        Backup posture (issue #9). 100% of what this app persists is sensitive personal data —
+        worksite coordinates, attendance clock-in/out history, proximity state, and the
+        notification/privacy settings derived from them — so there is nothing left worth backing
+        up. allowBackup="false" is therefore the fail-CLOSED default: anything added later is
+        excluded automatically instead of being auto-included by an out-of-date deny list.
+
+        allowBackup="false" alone is NOT sufficient. Per Android's backup docs: "On devices from
+        some device manufacturers, specifying android:allowBackup='false' does disable backups to
+        Google Drive, but doesn't disable D2D transfers for the app." Device-to-device transfer is
+        governed by @xml/data_extraction_rules, so the rule files stay, and stay exhaustive: they
+        block D2D
+        transfer today, and they are defence in depth for cloud backup should allowBackup ever be
+        turned back on. @xml/backup_rules covers API < 31 (minSdk is 24).
+
+        BackupRulesTest asserts allowBackup stays false and that every store following the
+        PREFS_NAME convention has exclude entries in all three rule sections.
+    -->
     <application
         android:name=".EmployeeAttendanceApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -32,6 +50,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.EmployeeAttendance">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -53,6 +72,32 @@
         <receiver
             android:name=".attendance.ClockActionReceiver"
             android:exported="false" />
+
+        <!-- Shares the attendance report file with the app the user picks (Drive, email, ...).
+             A FileProvider subclass, so it cannot merge with the debug devlogs provider. Scoped
+             to cacheDir/reports by @xml/report_paths; its authority must match FileReportSharer. -->
+        <provider
+            android:name=".reporting.ReportFileProvider"
+            android:authorities="${applicationId}.reports"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/report_paths" />
+        </provider>
+
+        <!-- WorkManager is initialized on demand from the startup job (see
+             EmployeeAttendanceApplication), not by its content provider on the main thread. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
     </application>
 
 </manifest>
