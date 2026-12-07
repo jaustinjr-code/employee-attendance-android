@@ -5,13 +5,13 @@ import android.util.Log
 import androidx.work.Configuration
 import com.jaustinjr.employeeattendance.di.AppContainer
 import com.jaustinjr.employeeattendance.di.DefaultAppContainer
+import com.jaustinjr.employeeattendance.startup.appLifetimeScope
 import com.jaustinjr.employeeattendance.statusupdate.AppForegroundTracker
 import com.jaustinjr.employeeattendance.statusupdate.DefaultAppForegroundTracker
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,6 +74,15 @@ import kotlinx.coroutines.launch
  * touching `statusUpdateSettingsStore`) would still construct it on the main thread during a
  * navigation transition, after the gate had opened. The container's remaining dependencies
  * (`locationTracker`, `addressGeocoder`, `addressAutocomplete`) touch no disk and need no warm-up.
+ *
+ * ## Location coordination waits for the foreground (issue #49)
+ * `LocationFeatureCoordinator.start` ends up calling `startForegroundService()`, which Android 12+
+ * refuses while the process is in the background — and a process is still in the background during
+ * [onCreate], even on a launcher tap. So [startupJob] only *constructs* the coordinator (keeping
+ * its Keystore-backed stores inside the #58 warm-up); it is *started* from
+ * [com.jaustinjr.employeeattendance.startup.ForegroundGate.onFirstForeground], after the consumer
+ * is subscribed. The auto-clock consumer is not gated: it starts no service and has to be
+ * listening when a geofence broadcast cold-starts the process with no screen.
  */
 class EmployeeAttendanceApplication : Application(), Configuration.Provider {
 
@@ -88,8 +97,12 @@ class EmployeeAttendanceApplication : Application(), Configuration.Provider {
     lateinit var appForegroundTracker: AppForegroundTracker
         private set
 
-    /** App-lifetime scope for coordination that must run regardless of any screen being visible. */
-    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /**
+     * App-lifetime scope for coordination that must run regardless of any screen being visible.
+     * Carries a `CoroutineExceptionHandler`, so a pipeline that throws degrades that feature instead
+     * of killing the process; see [appLifetimeScope].
+     */
+    val applicationScope = appLifetimeScope()
 
     /**
      * Completes once the proximity event consumer is subscribed and the location pipelines are
@@ -97,6 +110,13 @@ class EmployeeAttendanceApplication : Application(), Configuration.Provider {
      * emitting; see [awaitStarted].
      */
     private lateinit var startupJob: Job
+
+    /**
+     * Completes once the proximity consumer is subscribed — the point after which it is safe for the
+     * location producers to start. Cancelled if startup fails first, so the gated location start
+     * below is skipped (as it was when it ran inline) rather than waiting forever.
+     */
+    private val autoClockSubscribed = CompletableDeferred<Unit>()
 
     private val _startupComplete = MutableStateFlow(false)
 
@@ -142,8 +162,11 @@ class EmployeeAttendanceApplication : Application(), Configuration.Provider {
                 // `start` launches a coroutine, so the collector is not attached when it returns.
                 // Wait for the subscription to be live before anything can emit into the flow.
                 autoClock.awaitSubscribed()
-                // Now start the location feature's coordination for the process lifetime.
-                container.locationFeatureCoordinator.start(applicationScope)
+                autoClockSubscribed.complete(Unit)
+                // Construct (but do not start) the location coordinator here, so its stores are
+                // built on IO as part of the #58 warm-up. Starting it reconciles the foreground
+                // service, which is only legal once the process is foreground — see the gate below.
+                container.locationFeatureCoordinator
                 // Force the remaining EncryptedSharedPreferences-backed stores that the wiring
                 // above does not pull in. Nothing here needs them, but SettingsViewModel.Factory,
                 // WorksiteRegistrationViewModel.Factory and AttendanceViewModel.Factory do — and
@@ -181,7 +204,25 @@ class EmployeeAttendanceApplication : Application(), Configuration.Provider {
         }
         // Release the UI gate on ANY terminal state, mirroring how awaitSubscribed's waiters are
         // released: a cancelled or failed startup must not leave the app on a loading screen.
-        startupJob.invokeOnCompletion { _startupComplete.value = true }
+        startupJob.invokeOnCompletion {
+            // No-op if already completed; otherwise startup failed before the consumer was live.
+            autoClockSubscribed.cancel()
+            _startupComplete.value = true
+        }
+        // Start location coordination once the process is foreground (issue #49). Registered here
+        // because the gate must be used from the main thread; the work itself goes to IO.
+        container.foregroundGate.onFirstForeground {
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    // Consumer before producers, as above.
+                    autoClockSubscribed.await()
+                } catch (e: CancellationException) {
+                    Log.w(TAG, "Startup did not finish; location coordination not started")
+                    return@launch
+                }
+                container.locationFeatureCoordinator.start(applicationScope)
+            }
+        }
     }
 
     override val workManagerConfiguration: Configuration
