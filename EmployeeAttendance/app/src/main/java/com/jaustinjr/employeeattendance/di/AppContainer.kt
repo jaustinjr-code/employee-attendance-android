@@ -58,6 +58,8 @@ import com.jaustinjr.employeeattendance.settings.ReportSettings
 import com.jaustinjr.employeeattendance.settings.ReportSettingsStore
 import com.jaustinjr.employeeattendance.settings.StatusUpdateSettingsStore
 import com.jaustinjr.employeeattendance.settings.UserProfileStore
+import com.jaustinjr.employeeattendance.startup.ForegroundGate
+import com.jaustinjr.employeeattendance.startup.ProcessLifecycleForegroundGate
 import com.jaustinjr.employeeattendance.statusupdate.AppForegroundTracker
 import com.jaustinjr.employeeattendance.statusupdate.DefaultStatusUpdateRepository
 import com.jaustinjr.employeeattendance.statusupdate.SharedPrefsStatusUpdateLocalDataSource
@@ -119,6 +121,7 @@ interface AppContainer {
     val reportSharer: ReportSharer
     val biweeklyReportController: BiweeklyReportController
     val biweeklyReportRunner: BiweeklyReportRunner
+    val foregroundGate: ForegroundGate
 
     /**
      * Persisted developer overrides. Only ever read from the debug-gated developer settings screen
