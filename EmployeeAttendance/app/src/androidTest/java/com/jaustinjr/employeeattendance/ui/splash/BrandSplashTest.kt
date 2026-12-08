@@ -29,19 +29,6 @@ class BrandSplashTest {
     private val animationMillis = (SplashTiming.WORDMARK_MILLIS + SplashTiming.HOLD_MILLIS).toLong()
 
     @Test
-    fun doesNotFinishWhileTheSystemSplashIsStillShowing() {
-        val finished = AtomicInteger(0)
-        compose.mainClock.autoAdvance = false
-        compose.setContent {
-            BrandSplash(begin = false, ready = true, onFinished = { finished.incrementAndGet() })
-        }
-
-        compose.mainClock.advanceTimeBy(animationMillis * 4)
-
-        assertEquals("finished before begin", 0, finished.get())
-    }
-
-    @Test
     fun startsOnceTheSystemSplashIsRemovedAfterFirstComposition() {
         // The production order: MainActivity's `systemSplashGone` is false at first composition and
         // flips later, so `begin` must be observed live, not read once.
@@ -56,7 +43,12 @@ class BrandSplashTest {
         assertEquals("finished before the system splash was removed", 0, finished.get())
 
         begin = true
-        compose.mainClock.advanceTimeBy(animationMillis + 100)
+        // Nothing may have played under the system splash: the animation starts at `begin`, so
+        // part-way through it onFinished must still be pending.
+        compose.mainClock.advanceTimeBy(animationMillis / 2)
+        assertEquals("finished before the animation played after begin", 0, finished.get())
+
+        compose.mainClock.advanceTimeBy(animationMillis / 2 + 100)
         compose.waitForIdle()
         assertEquals(1, finished.get())
     }
@@ -91,6 +83,7 @@ class BrandSplashTest {
         assertEquals("finished mid-animation", 0, finished.get())
 
         compose.mainClock.advanceTimeBy(animationMillis * 2)
+        compose.waitForIdle()
         assertEquals("onFinished must be called exactly once", 1, finished.get())
     }
 
@@ -103,9 +96,10 @@ class BrandSplashTest {
         val appName = context.getString(R.string.app_name)
 
         compose.onNodeWithContentDescription(appName).assertExists()
-        // The wordmark is "Attendance"; if it were exposed as text it would satisfy tests that wait
-        // for the app bar title before the app has been composed.
+        // The wordmark halves must not be exposed as text: the title would satisfy tests that wait for
+        // the app bar title before the app has been composed. (The eyebrow is drawn uppercase.)
         compose.onNodeWithText(context.getString(R.string.splash_wordmark_title)).assertDoesNotExist()
-        compose.onNodeWithText(context.getString(R.string.splash_wordmark_eyebrow)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.splash_wordmark_eyebrow), ignoreCase = true)
+            .assertDoesNotExist()
     }
 }
