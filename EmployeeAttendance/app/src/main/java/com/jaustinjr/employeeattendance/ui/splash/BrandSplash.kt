@@ -96,6 +96,8 @@ fun BrandSplash(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
+            // Fixed brand colours, ignoring the theme: the system splash is sky blue in light and
+            // dark alike, and this first frame must match it. Dark theme is deliberately not honoured.
             .background(BrandSkyBlue)
             .clearAndSetSemantics { contentDescription = appName },
         contentAlignment = Alignment.Center,

@@ -106,6 +106,8 @@ mock-up; no font is bundled.
 | Test | Layer | Covers |
 | --- | --- | --- |
 | `SplashTimingTest` | JVM | the hold calculation: mid-animation, after, pre-Android 12, clock set back; and that `SplashTiming.ICON_ANIMATION_MILLIS` matches the theme's `windowSplashScreenAnimationDuration` |
+| `BrandSplashTest` | androidTest | `onFinished` fires once, and only after both `begin` and `ready`; one node announced as the app name, wordmark not exposed as text |
+| `SplashGateTest` | androidTest | the app is never composed while the splash shows; a recreated activity goes straight to the app; the hand-off composes the app once |
 
 The animation itself is verified by recording a launch on an emulator **with animations enabled**:
 the instrumentation emulator runs with all animation scales at 0, which shows a static icon.

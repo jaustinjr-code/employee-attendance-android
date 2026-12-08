@@ -189,7 +189,11 @@ class MainActivity : ComponentActivity() {
                 // BrandSplash waits for `started` before handing off, so on a fresh launch the
                 // StartupGate below is already open by the time it composes. It still guards a
                 // recreated activity, which skips the splash.
-                var showSplash by rememberSaveable { mutableStateOf(playBrandSplash) }
+                //
+                // Deliberately `remember`, not `rememberSaveable`: a saved `true` would replay
+                // steps 5-6 after a rotation or process death mid-splash, with no system splash
+                // beneath it. Recreation re-reads `playBrandSplash`, which is false then.
+                var showSplash by remember { mutableStateOf(playBrandSplash) }
                 SplashGate(
                     showSplash = showSplash,
                     splash = {
