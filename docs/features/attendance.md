@@ -9,8 +9,10 @@ and hosts the single location control.
 | --- | --- |
 | `ui/attendance/AttendanceScreen.kt` | stateful wrapper + stateless content + `Greeting`, `TimeCheck`, `LiveClock`, previews |
 | `ui/attendance/AttendanceViewModel.kt` | one method: `getTodayDateName()` |
-| `ui/main/MainAppBar.kt` | top app bar with profile/settings icon buttons |
-| `MainActivity.kt` | NavHost, app bar title state, shared ViewModel creation |
+| `ui/main/MainAppBar.kt` | top app bar with profile/settings icon buttons, and the optional hidden title tap |
+| `MainActivity.kt` | NavHost, bottom bar, shared ViewModel creation, the debug-only title-tap unlock |
+| `ui/main/MainBottomBar.kt` | the Attendance/Reports navigation bar; see [reporting.md](reporting.md) |
+| `ui/main/AppNavGraph.kt` | the destination hierarchy the app bar title and up button derive from |
 | `ui/theme/` | `EmployeeAttendanceTheme`, `Color.kt`, `Type.kt` |
 | `androidTest/.../ui/attendance/AttendanceScreenTest.kt` | Compose UI tests |
 
@@ -30,6 +32,19 @@ AttendanceScreen(onOpenLocationDetail, attendanceViewModel, locationViewModel, l
 
 The stateful/stateless pair is the convention — keep the stateless overload free of ViewModels so
 `@Preview` keeps working.
+
+## The hidden developer gesture
+
+In a **debug** build only, `MainActivity` passes `MainAppBar` an `onTitleClick` that counts taps on
+the Attendance title and opens developer settings on the fifth. It is offered only when the current
+destination is `AppNavGraph.root`. It used to key off `!showUpButton`, but Reports is now a second
+top-level tab without an up button, so that test would have enabled the gesture there too. The handler is null on every other
+destination and in every release build, so the title is otherwise an ordinary label: the click
+carries no ripple and no semantics role by design.
+
+A toast counts down the last few taps. That is load-bearing, not decoration — the gesture was
+unusable in the field precisely because it was silent, so a deliberate tapper paused between taps
+and silently restarted the run. See [developer-settings.md](developer-settings.md).
 
 ## The single-control rule
 
@@ -57,6 +72,24 @@ repository here.
 `LocationPermissionViewModel` instance the setup chip drives. Move one without the other and tapping
 the chip stops opening the dialog.
 
+## What a clock-out also triggers
+
+Every clock-out that records an event also offers a Status Update. This applies to the manual button,
+automatic geofence clock-outs, and a clock-out confirmed from its notification.
+
+- `LocationViewModel.onClockOut()` records through `recordIfStateChanges(id, CLOCK_OUT, source =
+  MANUAL)`, so tapping clock-out while already clocked out records nothing and offers nothing. It
+  then calls `StatusUpdateCoordinator.onClockOut(id, event.epochMillis, StatusUpdateTrigger.MANUAL)`.
+- Automatic and confirmed clock-outs report through `ClockOutListener`
+  (`AppContainer.clockOutListener`) from `GuardedClockStrategy.record` and
+  `ClockActionHandler.confirm`.
+- Undoing a clock-out from its notification calls `ClockOutListener.onClockOutUndone`, which pulls the
+  prompt, the notification, or an open deck for it.
+
+If you add a new way to clock out, report it after the event is recorded: through
+`container.clockOutListener` from non-UI code, or by calling the coordinator with `MANUAL` from a
+ViewModel. The policy, the overlay, and the tests are in [status-updates.md](status-updates.md).
+
 ## Known gaps
 
 These are real, currently-shipping limitations. Fixing any of them is a well-scoped first task.
@@ -64,7 +97,6 @@ These are real, currently-shipping limitations. Fixing any of them is a well-sco
 | Gap | Where | Notes |
 | --- | --- | --- |
 | Clock state is composable-local | `TimeCheck` uses `rememberSaveable` | survives config change, lost on process death; belongs in a ViewModel/repository |
-| Clock-out isn't recorded | `TimeCheck.onClick` else-branch | only `onClockIn()` reaches `LocationClockInRepository` |
 | Clock-in isn't gated on proximity | `TimeCheck` | you can clock in while `ProximityState.OUTSIDE` |
 | Hardcoded strings | `"Good morning, Superstar"`, `"Current Time"`, `"Clock in"`, `"Clock out"`, `"Attendance"` title in `MainActivity` | should move to `strings.xml` |
 | Greeting is time-of-day-agnostic | `Greeting` | always "Good morning" |
@@ -77,7 +109,8 @@ These are real, currently-shipping limitations. Fixing any of them is a well-sco
 | --- | --- |
 | Greeting text/format | `Greeting` + `AttendanceViewModel.getTodayDateName()` |
 | Clock format | `SimpleDateFormat("HH:mm:ss")` in `TimeCheck` and `LiveClock` |
-| What clocking in records | `LocationViewModel.onClockIn()` → `LocationClockInRepository` |
+| What clocking in records | `LocationViewModel.onClockIn()` → `AttendanceRepository.recordClockIn` |
+| What happens after a clock-out | `StatusUpdateCoordinator.onClockOut`; see [status-updates.md](status-updates.md) |
 | Which location control shows | `LocationUiState.isSetUp` in `LocationViewModel.kt` |
 | App bar title for a new destination | the `LaunchedEffect` inside that destination's `composable<…>` block in `MainActivity` |
 | Theme/colors/typography | `ui/theme/` |

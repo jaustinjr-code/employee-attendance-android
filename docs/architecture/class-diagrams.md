@@ -14,46 +14,80 @@ Notation: `<|--` implements/extends, `*--` composition (owner constructs it), `o
 classDiagram
     class EmployeeAttendanceApplication {
         +container: AppContainer
-        -applicationScope: CoroutineScope
+        +appForegroundTracker: AppForegroundTracker
+        +applicationScope: CoroutineScope
+        -autoClockSubscribed: CompletableDeferred~Unit~
+        -startupJob: Job
+        +startupComplete: StateFlow~Boolean~
         +onCreate()
+        +awaitStarted()
     }
 
     class AppContainer {
         <<interface>>
-        +locationPermissionRepository: LocationPermissionRepository
-        +locationTracker: LocationTracker
-        +locationStateRepository: LocationStateRepository
-        +locationTrackingController: LocationTrackingController
-        +proximityRepository: ProximityRepository
-        +geofenceManager: GeofenceManager
+        +attendanceRepository: AttendanceRepository
         +workLocationRepository: WorkLocationRepository
-        +locationClockInRepository: LocationClockInRepository
+        +proximityRepository: ProximityRepository
         +locationFeatureCoordinator: LocationFeatureCoordinator
+        +foregroundGate: ForegroundGate
+        +attendanceAutoClockController: AttendanceAutoClockController
+        +statusUpdateSettingsStore: StatusUpdateSettingsStore
+        +statusUpdateRepository: StatusUpdateRepository
+        +statusUpdateCoordinator: StatusUpdateCoordinator
+        +clockOutListener: ClockOutListener
     }
+    note for AppContainer "members trimmed; see di/AppContainer.kt"
 
     class DefaultAppContainer {
         -appContext: Context
+        -appForegroundTracker: AppForegroundTracker
+        -statusUpdateNotifier: StatusUpdateNotifications
     }
-    note for DefaultAppContainer "every member is created with `by lazy`"
-
+    note for DefaultAppContainer "every member is created with by lazy; the tracker is a constructor parameter"
 
     class MainActivity {
+        -pendingStatusUpdateRequest: StatusUpdateRequest?
         +onCreate(Bundle)
+        +onNewIntent(Intent)
     }
-    note for MainActivity "NavHost: Attendance to LocationDetail"
-
+    note for MainActivity "StartupGate wraps NavHost and StatusUpdateOverlayHost"
 
     class LocationFeatureCoordinator {
         +start(scope: CoroutineScope)
-        -reconcileTracking(permission, activeLocation)
     }
+    note for LocationFeatureCoordinator "start is idempotent and @Synchronized"
+
+    class ForegroundGate {
+        <<interface>>
+        +onFirstForeground(action)
+    }
+
+    class ProcessLifecycleForegroundGate {
+        -lifecycleProvider: () -> Lifecycle
+    }
+    note for ProcessLifecycleForegroundGate "ProcessLifecycleOwner ON_START, fires once, main thread"
+
+    class AppStartup {
+        +run(scope)
+    }
+    note for AppStartup "policy class with tests; not constructed by the Application today"
 
     AppContainer <|.. DefaultAppContainer
     EmployeeAttendanceApplication *-- DefaultAppContainer
-    EmployeeAttendanceApplication --> LocationFeatureCoordinator : start(applicationScope)
+    EmployeeAttendanceApplication *-- AppForegroundTracker : built first
+    DefaultAppContainer o-- AppForegroundTracker
+    EmployeeAttendanceApplication --> LocationFeatureCoordinator : constructs in startupJob
+    EmployeeAttendanceApplication --> ForegroundGate : onFirstForeground, then start
+    ForegroundGate <|.. ProcessLifecycleForegroundGate
+    DefaultAppContainer *-- ProcessLifecycleForegroundGate
+    AppStartup o-- ForegroundGate
     DefaultAppContainer *-- LocationFeatureCoordinator
-    MainActivity --> EmployeeAttendanceApplication : container via ViewModel factories
+    DefaultAppContainer *-- StatusUpdateCoordinator
+    MainActivity --> EmployeeAttendanceApplication : startupComplete, container via factories
 ```
+
+`DefaultAppContainer.clockOutListener` is an anonymous `ClockOutListener` that maps
+`ClockOutSource` to `StatusUpdateTrigger` and forwards to `statusUpdateCoordinator`. See §7.
 
 ---
 
@@ -177,7 +211,7 @@ classDiagram
 
     class TrackingServiceLauncher {
         <<interface>>
-        +start()
+        +start() Boolean
         +stop()
     }
 
@@ -195,7 +229,7 @@ classDiagram
         -startTracking()
         -stopTracking()
         -promoteToForeground()
-        +start(context)$
+        +start(context) Boolean$
         +stop(context)$
     }
 
@@ -220,7 +254,8 @@ Two things to internalize here:
 - `LocationStateRepository` is the **hand-off point**. Producers write; consumers read. It is why
   the rest of the app never needs to know whether the service or the ViewModel collector is running.
 - `LocationTrackingController` holds the entire graceful-degradation policy. `ALWAYS` → start the
-  service; `WHEN_IN_USE` → stop the service and report `FOREGROUND_ONLY`; `NONE` → stop and report
+  service (if `start()` returns `false` because the platform refused it, report `FOREGROUND_ONLY`
+  instead); `WHEN_IN_USE` → stop the service and report `FOREGROUND_ONLY`; `NONE` → stop and report
   `STOPPED`. It does **not** set `BACKGROUND_ACTIVE` — the service does that itself once it is
   actually collecting.
 
@@ -389,6 +424,7 @@ classDiagram
     class LocationViewModel {
         +uiState: StateFlow~LocationUiState~
         +onClockIn()
+        +onClockOut()
         -collectForegroundFixesWhenDegraded()
         +Factory$
     }
@@ -457,7 +493,8 @@ classDiagram
     LocationViewModel o-- LocationStateRepository
     LocationViewModel o-- LocationPermissionRepository
     LocationViewModel o-- LocationTracker
-    LocationViewModel o-- LocationClockInRepository
+    LocationViewModel o-- AttendanceRepository
+    LocationViewModel o-- StatusUpdateCoordinator : onClockOut MANUAL
     LocationViewModel --> LocationPowerPolicy
 
     LocationPermissionViewModel --> LocationPermissionUiState : produces
@@ -484,9 +521,251 @@ policy change is a one-line edit.
 
 ---
 
-## 7. Whole-feature dependency graph
+## 6b. `reporting` and `ui.reports`
 
-The single most useful picture for impact analysis: who depends on whom across the location feature.
+See [../features/reporting.md](../features/reporting.md).
+
+```mermaid
+classDiagram
+    class AttendanceRepository {
+        <<interface>>
+        +eventLog: StateFlow~List~AttendanceEvent~~
+    }
+    class ReportGenerator {
+        +report(period, events, worksites, zone) AttendanceReport
+        +activeShiftNotice(period, events, worksites, zone, now) ActiveShiftNotice?
+        +biweeklySummary(today, events, worksites, zone) BiweeklySummary
+    }
+    class SessionLog {
+        +completed: List~WorkSession~
+        +active: List~ActiveShift~
+        +from(events)$ SessionLog
+    }
+    class ReportCalculator {
+        +calculate(period, sessions, worksites, zone)$ AttendanceReport
+    }
+    class ReportPeriod {
+        +type: ReportPeriodType
+        +start: LocalDate
+        +endExclusive: LocalDate
+        +containing(type, date)$ ReportPeriod
+        +lastCompletedBiweekly(today)$ ReportPeriod
+    }
+    class ReportsViewModel {
+        +selection: StateFlow~PeriodSelection~
+        +report: StateFlow~ReportSection~
+        +biweekly: StateFlow~BiweeklySection~
+        +onShare(target)
+    }
+    class ReportSharer {
+        <<interface>>
+        +share(report, activeShift, target) ReportShareResult
+    }
+    class FileReportSharer
+    class ReportScheduler {
+        <<interface>>
+    }
+    class WorkManagerReportScheduler
+    class ReportNotifications {
+        <<interface>>
+    }
+    class BiweeklyReportNotifier
+    class ReportSettings {
+        <<interface>>
+    }
+    class BiweeklyReportController
+    class BiweeklyReportRunner
+    class BiweeklyReportWorker
+
+    ReportsViewModel --> AttendanceRepository
+    ReportsViewModel --> ReportGenerator
+    ReportsViewModel --> ReportSharer
+    ReportGenerator --> SessionLog
+    ReportGenerator --> ReportCalculator
+    ReportCalculator --> ReportPeriod
+    FileReportSharer ..|> ReportSharer
+    WorkManagerReportScheduler ..|> ReportScheduler
+    BiweeklyReportNotifier ..|> ReportNotifications
+    BiweeklyReportController --> ReportSettings
+    BiweeklyReportController --> ReportScheduler
+    BiweeklyReportWorker --> BiweeklyReportRunner
+    BiweeklyReportRunner --> ReportGenerator
+    BiweeklyReportRunner --> ReportNotifications
+    BiweeklyReportRunner --> ReportSettings
+```
+
+---
+
+## 7. `statusupdate` and `statusupdate.ui`
+
+```mermaid
+classDiagram
+    class ClockOutListener {
+        <<interface>>
+        +onClockOut(locationId, clockOutAtMillis, source: ClockOutSource)
+        +onClockOutUndone(locationId, clockOutAtMillis)
+    }
+
+    class ClockOutSource {
+        <<enumeration>>
+        AUTO
+        NOTIFICATION_CONFIRMED
+    }
+
+    class StatusUpdateTrigger {
+        <<enumeration>>
+        MANUAL
+        AUTO
+        NOTIFICATION_CONFIRMED
+    }
+
+    class StatusUpdateCoordinator {
+        +pendingPrompt: StateFlow~StatusUpdateRequest?~
+        +undoneClockOuts: SharedFlow~String~
+        +onClockOut(locationId, clockOutAtMillis, trigger)
+        +acceptPrompt() StatusUpdateRequest?
+        +dismissPrompt()
+        +claimNotificationRequest(request) StatusUpdateRequest?
+        +onClockOutUndone(locationId, clockOutAtMillis)
+        +complete(request, answers: Map_StatusUpdateQuestion_String)
+    }
+
+    class AppForegroundTracker {
+        <<interface>>
+        +isForeground: StateFlow~Boolean~
+    }
+    class DefaultAppForegroundTracker
+
+    class StatusUpdateNotifications {
+        <<interface>>
+        +notifyPending(request)
+        +cancel(request)
+    }
+    class StatusUpdateNotifier
+
+    class StatusUpdateRepository {
+        <<interface>>
+        +statusUpdates: StateFlow~List_StatusUpdate~
+        +save(update)
+        +updateAnswers(clockOutId, answers: Map_StatusUpdateQuestion_String, editedAtMillis) Boolean
+        +clearAll()
+    }
+    class DefaultStatusUpdateRepository
+    class StatusUpdateLocalDataSource {
+        <<interface>>
+        +load() List_StatusUpdate
+        +save(updates)
+    }
+    class SharedPrefsStatusUpdateLocalDataSource
+    note for SharedPrefsStatusUpdateLocalDataSource "SecurePreferences file status_updates"
+
+    class StatusUpdateHistoryViewModel {
+        +days: StateFlow~List_StatusUpdateDay~
+    }
+    class StatusUpdateDetailViewModel {
+        +shift: StateFlow~StatusUpdateShift~
+    }
+    class StatusUpdateEditViewModel {
+        +uiState: StateFlow~StatusUpdateEditUiState~
+        +onDraftChanged(index, value)
+        +onExitRequested()
+        +onDiscardDialogDismissed()
+        +save() Boolean
+    }
+
+    class StatusUpdateIntents {
+        <<object>>
+        +consumeRequest(intent) StatusUpdateRequest?
+        +putExtras(intent, request) Intent
+    }
+
+    class StatusUpdateRequest {
+        +locationId: String
+        +clockOutAtMillis: Long
+        +clockOutId: String
+    }
+
+    class StatusUpdateQuestion {
+        <<enumeration>>
+        DID_TODAY
+        PLANNED_TOMORROW
+        COULD_NOT_DO
+        +id: String
+        +questionRes: Int
+        +hintRes: Int
+    }
+    note for StatusUpdateQuestion "declaration order is display order; id is persisted, never rename or reuse"
+
+    class StatusUpdate {
+        +clockOutId: String
+        +answers: Map_StatusUpdateQuestion_String
+        +completedAtMillis: Long
+        +hasAnyAnswer: Boolean
+    }
+    StatusUpdate o-- StatusUpdateQuestion : answers keys
+
+    class StoredStatusUpdate {
+        <<serializable>>
+        +answers: Map_String_String
+        +didToday: String? legacy read only
+        +plannedTomorrow: String? legacy read only
+        +couldNotDo: String? legacy read only
+        +toDomain() StatusUpdate
+    }
+    SharedPrefsStatusUpdateLocalDataSource ..> StoredStatusUpdate : encodes and decodes
+
+    class StatusUpdateOverlayViewModel {
+        +uiState: StateFlow~StatusUpdateOverlayUiState~
+        +onBeginPrompt()
+        +onNotificationRequest(request)
+        +onForward()
+        +onBack()
+        +onDismissDeck()
+        +Factory$
+    }
+
+    class StatusUpdateOverlayHost {
+        <<composable>>
+    }
+    class StatusUpdateCardStack {
+        <<composable>>
+    }
+
+    ClockOutListener --> ClockOutSource
+    AppForegroundTracker <|.. DefaultAppForegroundTracker
+    StatusUpdateNotifications <|.. StatusUpdateNotifier
+    StatusUpdateRepository <|.. DefaultStatusUpdateRepository
+    StatusUpdateLocalDataSource <|.. SharedPrefsStatusUpdateLocalDataSource
+    DefaultStatusUpdateRepository o-- StatusUpdateLocalDataSource
+    StatusUpdateHistoryViewModel o-- StatusUpdateRepository
+    StatusUpdateDetailViewModel o-- StatusUpdateRepository
+    StatusUpdateEditViewModel o-- StatusUpdateRepository
+    StatusUpdateCoordinator --> StatusUpdateTrigger
+    StatusUpdateCoordinator o-- AppForegroundTracker
+    StatusUpdateCoordinator o-- StatusUpdateNotifications
+    StatusUpdateCoordinator o-- StatusUpdateRepository
+    StatusUpdateCoordinator o-- AttendanceRepository : hasClockOutEvent, clockInBefore
+    StatusUpdateCoordinator --> StatusUpdateRequest
+    StatusUpdateNotifier --> StatusUpdateIntents : putExtras
+    StatusUpdateOverlayViewModel o-- StatusUpdateCoordinator
+    StatusUpdateOverlayHost --> StatusUpdateOverlayViewModel
+    StatusUpdateOverlayHost --> StatusUpdateCardStack : inside Dialog
+```
+
+`ClockOutListener` and `ClockOutSource` live in `attendance/ClockNotificationStrategy.kt`, not in
+`statusupdate`, so `attendance/` never imports `statusupdate`. The coordinator also takes
+`enabled: StateFlow<Boolean>` (from `StatusUpdateSettingsStore`), an injectable `clock`, and a
+`worksiteName` lookup. The history classes are in `statusupdate.history`; the screens that use them
+(`AccountScreen`, `StatusUpdateDetailScreen`, `StatusUpdateEditScreen`) are described in
+[../features/account.md](../features/account.md).
+`StatusUpdatePromptDialog` and `StatusUpdateOverlayContent` are omitted; both are stateless.
+
+---
+
+## 8. Whole-feature dependency graph
+
+The single most useful picture for impact analysis: who depends on whom across the location and
+Status Update features.
 
 ```mermaid
 graph LR
@@ -494,11 +773,21 @@ graph LR
     WLR[WorkLocationRepository]
     LSR[LocationStateRepository]
     PR[ProximityRepository]
-    LCIR[LocationClockInRepository]
+    AR[AttendanceRepository]
+    SUC[StatusUpdateCoordinator]
+    SUR[StatusUpdateRepository]
+    AFT[AppForegroundTracker]
+    COL[ClockOutListener]
+    CAR[ClockActionReceiver]
+    ACC[AttendanceAutoClockController]
+    SUOVM[StatusUpdateOverlayViewModel]
+    HISTVM[StatusUpdateHistory/Detail/EditViewModel]
     LT[LocationTracker]
     LTC[LocationTrackingController]
     GR[GeofenceRegistrar/GeofenceManager]
     LFC[LocationFeatureCoordinator]
+    FG[ForegroundGate]
+    APP[EmployeeAttendanceApplication]
     LTS[LocationTrackingService]
     GBR[GeofenceBroadcastReceiver]
     LVM[LocationViewModel]
@@ -506,7 +795,13 @@ graph LR
     HOST[LocationPermissionHost]
     AS[AttendanceScreen]
     LDS[LocationDetailScreen]
+    ATR[AttendanceRepository]
+    RVM[ReportsViewModel]
+    RG[ReportGenerator]
+    BRR[BiweeklyReportRunner]
 
+    APP -->|constructs, then start when foreground| LFC
+    APP --> FG
     LFC --> LPR
     LFC --> WLR
     LFC --> LTC
@@ -524,16 +819,33 @@ graph LR
     LVM --> LSR
     LVM --> LPR
     LVM --> LT
-    LVM --> LCIR
+    LVM --> AR
+    LVM --> SUC
+    COL --> SUC
+    HISTVM --> SUR
+    CAR --> AR
+    CAR --> COL
+    ACC --> AR
+    ACC --> COL
+    SUC --> AR
+    SUC --> SUR
+    SUC --> AFT
+    SUOVM --> SUC
     LPVM --> LPR
     HOST --> LPVM
     AS --> LVM
     AS --> HOST
     LDS --> LVM
+    RVM --> ATR
+    RVM --> WLR
+    RVM --> RG
+    BRR --> ATR
+    BRR --> WLR
+    BRR --> RG
 
     classDef hub fill:#fde68a,stroke:#b45309,color:#111
-    class LPR,PR,LSR,WLR hub
+    class LPR,PR,LSR,WLR,AR,SUC hub
 ```
 
-The four amber nodes are **hubs** — three or more dependents each. A behavior change in any of them
+The amber nodes are **hubs** — three or more dependents each. A behavior change in any of them
 propagates widely; see [../maintenance/change-impact-map.md](../maintenance/change-impact-map.md).

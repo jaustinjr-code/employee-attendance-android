@@ -34,6 +34,10 @@ employee-attendance-android/          <- git root
 | minSdk | 24 | `app/build.gradle.kts` |
 | Java source/target | 11 | `app/build.gradle.kts` |
 | Compose BOM | 2026.02.01 | `gradle/libs.versions.toml` |
+| Core library desugaring | on (`desugar_jdk_libs` 2.1.5) | `app/build.gradle.kts` — `java.time` on minSdk 24 |
+
+Reporting adds Vico 3.1.0 (charts) and WorkManager 2.11.2. Vico is pinned below its latest release
+on purpose; see [features/reporting.md](features/reporting.md#dependencies) before bumping it.
 
 Google Play Services (`play-services-location` 21.3.0) is a hard dependency — the Fused Location
 Provider and geofencing both come from it. Use an emulator image **with** Google Play / Google APIs,
@@ -136,6 +140,7 @@ Match these when you add code; reviewers and the docs-sync workflow both assume 
 | Wrong/absent permission dialog | `location/ui/LocationPermissionViewModel.kt` → `computePrompt` |
 | Dialog shows but nothing happens on confirm | `location/ui/LocationPermissionHost.kt` |
 | Background tracking never starts | `location/tracking/LocationTrackingController.kt`, then `LocationTrackingService.startTracking` |
+| Status stuck on `FOREGROUND_ONLY` despite Always permission, or crash at cold start on Android 12+ | `startup/ForegroundGate.kt` and the `onFirstForeground` block in `EmployeeAttendanceApplication`; `LocationTrackingService.start` returning `false` |
 | Notification missing / service crashes on Android 14+ | `LocationTrackingService.promoteToForeground` + manifest `foregroundServiceType` |
 | Proximity stuck on UNKNOWN | `LocationFeatureCoordinator` pipeline 2, then `LocationStateRepository.latestLocation` |
 | Arrived/Departed event missing | `ProximityRepository.setState`, and the persistence seeding in its constructor |
