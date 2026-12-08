@@ -140,6 +140,7 @@ Match these when you add code; reviewers and the docs-sync workflow both assume 
 | Wrong/absent permission dialog | `location/ui/LocationPermissionViewModel.kt` → `computePrompt` |
 | Dialog shows but nothing happens on confirm | `location/ui/LocationPermissionHost.kt` |
 | Background tracking never starts | `location/tracking/LocationTrackingController.kt`, then `LocationTrackingService.startTracking` |
+| Status stuck on `FOREGROUND_ONLY` despite Always permission, or crash at cold start on Android 12+ | `startup/ForegroundGate.kt` and the `onFirstForeground` block in `EmployeeAttendanceApplication`; `LocationTrackingService.start` returning `false` |
 | Notification missing / service crashes on Android 14+ | `LocationTrackingService.promoteToForeground` + manifest `foregroundServiceType` |
 | Proximity stuck on UNKNOWN | `LocationFeatureCoordinator` pipeline 2, then `LocationStateRepository.latestLocation` |
 | Arrived/Departed event missing | `ProximityRepository.setState`, and the persistence seeding in its constructor |
