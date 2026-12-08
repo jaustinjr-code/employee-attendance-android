@@ -46,6 +46,7 @@ graph TB
         AFT["DefaultAppForegroundTracker<br/>(built before the container)"]
         DIC["AppContainer / DefaultAppContainer"]
         LFC["LocationFeatureCoordinator<br/>2 reactive pipelines"]
+        FG["ForegroundGate<br/>ProcessLifecycleForegroundGate"]
         SUC["StatusUpdateCoordinator"]
     end
 
@@ -90,7 +91,9 @@ graph TB
 
     APP --> AFT
     APP --> DIC
-    APP -->|startupJob: start on applicationScope| LFC
+    APP -->|construct in startupJob| LFC
+    APP -->|onFirstForeground: start on applicationScope| FG
+    FG -.->|releases start| LFC
     DIC -.creates.-> LPR & WLR & LSR & PR & AR & SUR & LTC & LFC & SUC & LT & GM
 
     LVM --> WLR & PR & LSR & LPR & LT & AR
@@ -152,6 +155,7 @@ Three composables are deliberate exceptions to "composables stay stateless":
 | `ui.reports` | the Reports tab and its charts | `ReportsScreen`, `ReportsViewModel`, `ReportCharts` |
 | `reporting` | report periods, shift pairing, calculation, sharing, the biweekly notification | `ReportGenerator`, `ReportPeriod`, `FileReportSharer`, `BiweeklyReportController`, `BiweeklyReportWorker` |
 | `ui.theme` | Material 3 theme, colors, typography | `EmployeeAttendanceTheme` |
+| `startup` | *when* app-lifetime work may begin: the foreground gate, the app-scope exception handler | `ForegroundGate`, `ProcessLifecycleForegroundGate`, `appLifetimeScope`, `AppStartup`, `StartupTask` |
 | `location` | cross-cutting orchestration for the location feature | `LocationFeatureCoordinator` |
 | `location.permission` | permission model + reading grants | `LocationAccessLevel`, `LocationPermissions`, `LocationPermissionRepository` |
 | `location.tracking` | producing location fixes, power policy, service | `LocationTracker`, `LocationTrackingService`, `LocationTrackingController`, `LocationPowerPolicy`, `LocationStateRepository` |
@@ -200,7 +204,7 @@ another.
 
 | Scope | Created in | Lives as long as | What runs on it |
 | --- | --- | --- | --- |
-| `applicationScope` (`SupervisorJob + Dispatchers.Default`) | `EmployeeAttendanceApplication` | the process | `startupJob` (on `Dispatchers.IO`), both `LocationFeatureCoordinator` pipelines, `AttendanceAutoClockController` |
+| `applicationScope` (`appLifetimeScope()`: `SupervisorJob + Dispatchers.Default + CoroutineExceptionHandler`) | `EmployeeAttendanceApplication` | the process | `startupJob` (on `Dispatchers.IO`), the gated location start (on `Dispatchers.IO`), both `LocationFeatureCoordinator` pipelines, `AttendanceAutoClockController` |
 | `serviceScope` (`SupervisorJob + Dispatchers.Main.immediate`) | `LocationTrackingService` | the service | the background location collection job |
 | `viewModelScope` | each ViewModel | its Activity (both location ViewModels and `StatusUpdateOverlayViewModel` are Activity-scoped from `MainActivity`) | `uiState` sharing, foreground fix collection, `undoneClockOuts` collection |
 | repository and coordinator singletons | `DefaultAppContainer` | the process | hold `StateFlow` state; `StatusUpdateCoordinator` is here so a clock-out with no Activity still reaches it |
@@ -212,8 +216,11 @@ so the Attendance and LocationDetail destinations **share one instance each**. T
 one foreground collector, one consistent permission state. If you create them per-destination
 instead, you get two competing location streams.
 
-`applicationScope` has no `CoroutineExceptionHandler`. `startupJob` therefore catches its own
-exceptions (rethrowing `CancellationException`) and degrades to "automatic clock in/out is off"
+`applicationScope` comes from `startup/AppStartup.kt`'s `appLifetimeScope()`, which adds a
+`CoroutineExceptionHandler` that logs and swallows. `SupervisorJob` alone only isolates siblings; an
+unhandled throw still reached the thread's default handler and killed the process (that is how a
+refused foreground-service start became a crash, issue #49). `startupJob` additionally catches its
+own exceptions (rethrowing `CancellationException`) and degrades to "automatic clock in/out is off"
 instead of letting a corrupt store kill the process.
 
 `SharingStarted.WhileSubscribed(5_000)` is used for both ViewModels' `uiState`, so upstream flows
@@ -261,10 +268,29 @@ These are intentional placeholders. Treat them as the natural next features.
 `EncryptedSharedPreferences` (Keystore unwrap plus file I/O). `DefaultAppContainer` is therefore
 allocation-only (every member `by lazy`), and `startupJob` does the wiring on
 `applicationScope`: it starts `AttendanceAutoClockController` and waits for `awaitSubscribed()`
-before starting `LocationFeatureCoordinator`, because proximity events are a replay-0 flow. It then
-forces `privacySettingsStore`, `userProfileStore`, `statusUpdateSettingsStore`,
+before the location producers may start, because proximity events are a replay-0 flow. It then
+*constructs* `LocationFeatureCoordinator` (so its stores are built on IO) but does not start it. It
+also forces `privacySettingsStore`, `userProfileStore`, `statusUpdateSettingsStore`,
 `statusUpdateRepository`, and `onboardingStore`, which the wiring does not pull in.
 `startupComplete` flips on any terminal state of `startupJob`, failure included.
+
+> `LocationFeatureCoordinator.start` must not run until the process is foreground (issue #49).
+
+`start` reaches `LocationTrackingController.sync`, which calls `startForegroundService()`. Since
+Android 12 that throws `ForegroundServiceStartNotAllowedException` from a background process, and the
+process is still background during `Application.onCreate()`, launcher tap included. So
+`onCreate` registers the start with `container.foregroundGate.onFirstForeground`
+(`ProcessLifecycleForegroundGate`, backed by `ProcessLifecycleOwner`'s first `ON_START`, once only,
+main thread). The callback launches on `Dispatchers.IO`, awaits `autoClockSubscribed` (a
+`CompletableDeferred` completed after `awaitSubscribed()` and cancelled when `startupJob` ends
+without completing it, in which case the start is skipped and logged), then calls
+`locationFeatureCoordinator.start(applicationScope)`. `start` is now idempotent and `@Synchronized`.
+`AttendanceAutoClockController` is deliberately **not** gated: it starts no service and must be
+listening when a geofence broadcast cold-starts the process with no screen.
+
+If the platform still refuses, `LocationTrackingService.start` returns `false` (it catches
+`IllegalStateException` and `SecurityException`), `TrackingServiceLauncher.start()` passes that on,
+and `LocationTrackingController.sync` reports `FOREGROUND_ONLY` instead of claiming tracking.
 
 `MainActivity` wraps its content in `StartupGate(started)`, which does not compose its content until
 `startupComplete` is `true` (issue #58). Inside it, `OnboardingGate` likewise does not compose the
