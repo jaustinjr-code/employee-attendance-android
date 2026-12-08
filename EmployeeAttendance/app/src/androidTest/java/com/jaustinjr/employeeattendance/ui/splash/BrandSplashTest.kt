@@ -42,6 +42,26 @@ class BrandSplashTest {
     }
 
     @Test
+    fun startsOnceTheSystemSplashIsRemovedAfterFirstComposition() {
+        // The production order: MainActivity's `systemSplashGone` is false at first composition and
+        // flips later, so `begin` must be observed live, not read once.
+        val finished = AtomicInteger(0)
+        var begin by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            BrandSplash(begin = begin, ready = true, onFinished = { finished.incrementAndGet() })
+        }
+
+        compose.mainClock.advanceTimeBy(animationMillis * 4)
+        assertEquals("finished before the system splash was removed", 0, finished.get())
+
+        begin = true
+        compose.mainClock.advanceTimeBy(animationMillis + 100)
+        compose.waitForIdle()
+        assertEquals(1, finished.get())
+    }
+
+    @Test
     fun doesNotFinishUntilStartupIsReady() {
         val finished = AtomicInteger(0)
         var ready by mutableStateOf(false)
@@ -55,6 +75,7 @@ class BrandSplashTest {
 
         ready = true
         compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
         assertEquals(1, finished.get())
     }
 
@@ -78,12 +99,13 @@ class BrandSplashTest {
         compose.setContent {
             BrandSplash(begin = false, ready = false, onFinished = {})
         }
-        val appName = InstrumentationRegistry.getInstrumentation().targetContext
-            .getString(R.string.app_name)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val appName = context.getString(R.string.app_name)
 
         compose.onNodeWithContentDescription(appName).assertExists()
         // The wordmark is "Attendance"; if it were exposed as text it would satisfy tests that wait
         // for the app bar title before the app has been composed.
-        compose.onNodeWithText("Attendance").assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.splash_wordmark_title)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.splash_wordmark_eyebrow)).assertDoesNotExist()
     }
 }

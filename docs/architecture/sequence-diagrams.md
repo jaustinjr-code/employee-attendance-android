@@ -29,8 +29,8 @@ sequenceDiagram
     App->>IO: applicationScope.launch(Dispatchers.IO)
     App->>FG: onFirstForeground { start location coordination }
     OS->>MA: onCreate()
-    MA->>MA: consumeRequest(intent) if savedInstanceState == null
     MA->>MA: installSplashScreen(); system splash plays the animated icon
+    MA->>MA: consumeRequest(intent) if savedInstanceState == null
     MA->>MA: SplashGate shows BrandSplash (fresh launch only); app not composed
     IO->>C: attendanceAutoClockController.start, then awaitSubscribed()
     IO->>C: construct locationFeatureCoordinator (not started)

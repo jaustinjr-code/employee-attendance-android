@@ -41,7 +41,7 @@ class SplashGateTest {
     }
 
     @Test
-    fun aRecreatedActivityGoesStraightToTheApp() {
+    fun showSplashFalseRendersTheAppWithoutTheSplash() {
         compose.setContent {
             SplashGate(showSplash = false, splash = { Text("splash") }) { Text("app") }
         }
