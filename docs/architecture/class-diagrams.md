@@ -16,6 +16,7 @@ classDiagram
         +container: AppContainer
         +appForegroundTracker: AppForegroundTracker
         +applicationScope: CoroutineScope
+        -autoClockSubscribed: CompletableDeferred~Unit~
         -startupJob: Job
         +startupComplete: StateFlow~Boolean~
         +onCreate()
@@ -28,6 +29,7 @@ classDiagram
         +workLocationRepository: WorkLocationRepository
         +proximityRepository: ProximityRepository
         +locationFeatureCoordinator: LocationFeatureCoordinator
+        +foregroundGate: ForegroundGate
         +attendanceAutoClockController: AttendanceAutoClockController
         +statusUpdateSettingsStore: StatusUpdateSettingsStore
         +statusUpdateRepository: StatusUpdateRepository
@@ -53,12 +55,32 @@ classDiagram
     class LocationFeatureCoordinator {
         +start(scope: CoroutineScope)
     }
+    note for LocationFeatureCoordinator "start is idempotent and @Synchronized"
+
+    class ForegroundGate {
+        <<interface>>
+        +onFirstForeground(action)
+    }
+
+    class ProcessLifecycleForegroundGate {
+        -lifecycleProvider: () -> Lifecycle
+    }
+    note for ProcessLifecycleForegroundGate "ProcessLifecycleOwner ON_START, fires once, main thread"
+
+    class AppStartup {
+        +run(scope)
+    }
+    note for AppStartup "policy class with tests; not constructed by the Application today"
 
     AppContainer <|.. DefaultAppContainer
     EmployeeAttendanceApplication *-- DefaultAppContainer
     EmployeeAttendanceApplication *-- AppForegroundTracker : built first
     DefaultAppContainer o-- AppForegroundTracker
-    EmployeeAttendanceApplication --> LocationFeatureCoordinator : start in startupJob
+    EmployeeAttendanceApplication --> LocationFeatureCoordinator : constructs in startupJob
+    EmployeeAttendanceApplication --> ForegroundGate : onFirstForeground, then start
+    ForegroundGate <|.. ProcessLifecycleForegroundGate
+    DefaultAppContainer *-- ProcessLifecycleForegroundGate
+    AppStartup o-- ForegroundGate
     DefaultAppContainer *-- LocationFeatureCoordinator
     DefaultAppContainer *-- StatusUpdateCoordinator
     MainActivity --> EmployeeAttendanceApplication : startupComplete, container via factories
@@ -189,7 +211,7 @@ classDiagram
 
     class TrackingServiceLauncher {
         <<interface>>
-        +start()
+        +start() Boolean
         +stop()
     }
 
@@ -207,7 +229,7 @@ classDiagram
         -startTracking()
         -stopTracking()
         -promoteToForeground()
-        +start(context)$
+        +start(context) Boolean$
         +stop(context)$
     }
 
@@ -232,7 +254,8 @@ Two things to internalize here:
 - `LocationStateRepository` is the **hand-off point**. Producers write; consumers read. It is why
   the rest of the app never needs to know whether the service or the ViewModel collector is running.
 - `LocationTrackingController` holds the entire graceful-degradation policy. `ALWAYS` → start the
-  service; `WHEN_IN_USE` → stop the service and report `FOREGROUND_ONLY`; `NONE` → stop and report
+  service (if `start()` returns `false` because the platform refused it, report `FOREGROUND_ONLY`
+  instead); `WHEN_IN_USE` → stop the service and report `FOREGROUND_ONLY`; `NONE` → stop and report
   `STOPPED`. It does **not** set `BACKGROUND_ACTIVE` — the service does that itself once it is
   actually collecting.
 
@@ -763,6 +786,8 @@ graph LR
     LTC[LocationTrackingController]
     GR[GeofenceRegistrar/GeofenceManager]
     LFC[LocationFeatureCoordinator]
+    FG[ForegroundGate]
+    APP[EmployeeAttendanceApplication]
     LTS[LocationTrackingService]
     GBR[GeofenceBroadcastReceiver]
     LVM[LocationViewModel]
@@ -775,6 +800,8 @@ graph LR
     RG[ReportGenerator]
     BRR[BiweeklyReportRunner]
 
+    APP -->|constructs, then start when foreground| LFC
+    APP --> FG
     LFC --> LPR
     LFC --> WLR
     LFC --> LTC

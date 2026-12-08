@@ -13,7 +13,7 @@ land.
 | `location/tracking/LocationTracker.kt` | interface + `FusedLocationTracker` (callbackFlow over FLP) |
 | `location/tracking/LocationStateRepository.kt` | `TrackingStatus` + the shared latest-fix hand-off |
 | `location/tracking/LocationTrackingController.kt` | permission → tracking-mode policy |
-| `location/tracking/TrackingServiceLauncher.kt` | test seam over the service |
+| `location/tracking/TrackingServiceLauncher.kt` | test seam over the service; `start()` returns whether the platform accepted the request |
 | `location/tracking/LocationTrackingService.kt` | the foreground service |
 | `location/ui/LocationViewModel.kt` | the *foreground-only* collector |
 
@@ -83,6 +83,14 @@ Details that exist for specific, hard-won reasons — preserve them:
 - **`serviceScope` uses `Dispatchers.Main.immediate`,** making `trackingJob` single-threaded and
   removing the read/write race between a start and a stream-failure stop. The work is just
   forwarding to a `StateFlow`, so the main thread is fine. Don't "optimize" this to `Default`.
+- **`start(context)` never throws and returns whether the platform accepted it.** It catches
+  `IllegalStateException` (`ForegroundServiceStartNotAllowedException` on API 31+ extends it) and
+  `SecurityException`. `LocationFeatureCoordinator.start` is also held until the process is foreground
+  — see [overview §8](../architecture/overview.md#8-constraints-the-architecture-depends-on).
+- **Known gap (TODO #50):** if the permission is revoked after `startForegroundService()` was
+  accepted, the stand-down path in `startTracking` never calls `startForeground`, so the system can
+  kill the process with `ForegroundServiceDidNotStartInTimeException`. Fixing it needs a
+  permission-free FGS type (`shortService`) in the manifest.
 - **`stop()` catches `IllegalStateException`** — `startService` is disallowed from the background on
   Android 8+, and if we're backgrounded the service isn't running anyway.
 - **`stopForeground(STOP_FOREGROUND_REMOVE)`** needs no version branch: it exists since API 24 == minSdk.
@@ -99,7 +107,7 @@ copy lives in `strings.xml` under `location_tracking_*`.
 | Value | Set by |
 | --- | --- |
 | `STOPPED` | `LocationTrackingController` (NONE / `stop()`), `LocationTrackingService.stopTracking` |
-| `FOREGROUND_ONLY` | `LocationTrackingController` (WHEN_IN_USE) |
+| `FOREGROUND_ONLY` | `LocationTrackingController` (WHEN_IN_USE, or ALWAYS when `serviceLauncher.start()` returns `false`) |
 | `BACKGROUND_ACTIVE` | `LocationTrackingService.startTracking`, once collection actually begins |
 
 The controller never claims `BACKGROUND_ACTIVE` — it only requests a start; the service confirms it.

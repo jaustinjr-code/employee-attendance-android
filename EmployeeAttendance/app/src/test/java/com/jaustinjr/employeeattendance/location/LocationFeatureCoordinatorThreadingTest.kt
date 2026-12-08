@@ -98,7 +98,7 @@ class LocationFeatureCoordinatorThreadingTest {
     }
 
     private class NoopServiceLauncher : TrackingServiceLauncher {
-        override fun start() = Unit
+        override fun start(): Boolean = true
         override fun stop() = Unit
     }
 

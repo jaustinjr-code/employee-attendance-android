@@ -7,7 +7,7 @@ files involved so you can jump straight to the code.
 
 ## 1. App startup and coordinator wiring
 
-**Files:** `EmployeeAttendanceApplication.kt`, `di/AppContainer.kt`, `statusupdate/AppForegroundTracker.kt`,
+**Files:** `EmployeeAttendanceApplication.kt`, `di/AppContainer.kt`, `startup/ForegroundGate.kt`, `statusupdate/AppForegroundTracker.kt`,
 `ui/main/SplashGate.kt`, `ui/main/StartupGate.kt`, `ui/main/OnboardingGate.kt`, `MainActivity.kt`
 
 ```mermaid
@@ -18,6 +18,7 @@ sequenceDiagram
     participant AFT as DefaultAppForegroundTracker
     participant C as DefaultAppContainer
     participant IO as startupJob on Dispatchers.IO
+    participant FG as ProcessLifecycleForegroundGate
     participant MA as MainActivity
 
     OS->>App: onCreate() on main
@@ -26,12 +27,14 @@ sequenceDiagram
     App->>C: DefaultAppContainer(this, appForegroundTracker)
     Note over C: every member is by lazy, nothing constructed yet
     App->>IO: applicationScope.launch(Dispatchers.IO)
+    App->>FG: onFirstForeground { start location coordination }
     OS->>MA: onCreate()
     MA->>MA: consumeRequest(intent) if savedInstanceState == null
     MA->>MA: installSplashScreen(); system splash plays the animated icon
     MA->>MA: SplashGate shows BrandSplash (fresh launch only); app not composed
     IO->>C: attendanceAutoClockController.start, then awaitSubscribed()
-    IO->>C: locationFeatureCoordinator.start(applicationScope)
+    IO->>C: construct locationFeatureCoordinator (not started)
+    Note over IO: autoClockSubscribed completes
     IO->>C: force privacySettingsStore, userProfileStore, statusUpdateSettingsStore, statusUpdateRepository, onboardingStore
     IO-->>App: job completes (success or failure)
     App-->>MA: startupComplete = true
@@ -46,10 +49,18 @@ sequenceDiagram
     end
     MA->>C: MainContent's ViewModel factories run
     MA->>MA: NavHost opens at AppNavGraph.root (home)
+    OS-->>FG: first Activity reaches STARTED (ProcessLifecycleOwner ON_START)
+    FG->>IO: applicationScope.launch(Dispatchers.IO)
+    IO->>IO: autoClockSubscribed.await()
+    IO->>C: locationFeatureCoordinator.start(applicationScope)
 ```
 
-The coordinators start **before** any UI exists and keep running when the UI is gone. The UI waits on
-`startupComplete` so no factory constructs an encrypted store on the main thread (issue #58).
+`AttendanceAutoClockController` starts **before** any UI exists and keeps running when the UI is
+gone. `LocationFeatureCoordinator.start` is deferred to the first foreground (issue #49) because it
+ends in `startForegroundService()`, which Android 12+ refuses from a background process; step order
+between the last two lines depends on when the first `ON_START` lands, but the start always awaits
+`autoClockSubscribed`. If startup fails before the consumer is live, the gated start is skipped. The
+UI waits on `startupComplete` so no factory constructs an encrypted store on the main thread (issue #58).
 
 ---
 
@@ -141,7 +152,8 @@ sequenceDiagram
     VM->>Repo: refresh()
     Repo-->>LFC: LocationPermissionState(ALWAYS)
     LFC->>LTC: sync(ALWAYS)
-    LTC->>Svc: startForegroundService()
+    LTC->>Svc: startForegroundService() via launcher.start()
+    Note over LTC: start() == false (platform refused) ⇒<br/>status = FOREGROUND_ONLY, no service
     activate Svc
     Svc->>Repo: refresh().supportsBackgroundTracking?
     Svc->>Svc: promoteToForeground() — notification + FGS_TYPE_LOCATION
